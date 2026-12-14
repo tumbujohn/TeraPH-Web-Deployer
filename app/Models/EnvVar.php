@@ -5,6 +5,9 @@
 
 class EnvVar
 {
+    /** Template comment above the project's own keys after an .env.example import */
+    public const EXAMPLE_EXTRA_HEADING = '# Not in .env.example';
+
     /**
      * Returns all env vars for a project, ordered by sort_order.
      * Values are decrypted before being returned.
@@ -460,6 +463,71 @@ class EnvVar
     // =========================================================================
     // Bulk operations
     // =========================================================================
+
+    /**
+     * Works out what importExample() would do with this .env.example, without
+     * writing anything. Drives the preview the user confirms.
+     *
+     * @return array{new: array<string, bool>, unchanged: string[], not_in_example: string[]}
+     *         new = key => whether the example gives it a default value
+     */
+    public static function planExampleImport(int $projectId, string $example): array
+    {
+        $pairs       = env_parse_pairs($example);
+        $exampleKeys = array_values(array_filter(
+            array_map('strval', array_keys($pairs)),
+            [self::class, 'validKey']
+        ));
+        $stored = array_map('strval', array_column(self::allForProject($projectId), 'key_name'));
+
+        $new = [];
+        foreach (array_diff($exampleKeys, $stored) as $key) {
+            $new[$key] = (string) $pairs[$key] !== '';
+        }
+        return [
+            'new'            => $new,
+            'unchanged'      => array_values(array_intersect($stored, $exampleKeys)),
+            'not_in_example' => array_values(array_diff($stored, $exampleKeys)),
+        ];
+    }
+
+    /**
+     * Adds the keys of a .env.example that the project does not have yet, with
+     * the example's defaults as their values, and adopts the example's layout as
+     * the template. Additive only: stored values are never changed (not even
+     * empty ones, which may have been cleared on purpose) and keys the example
+     * does not list are kept. An upstream .env.example gaining a key must never
+     * reset production values to the example's defaults.
+     *
+     * @return string[] Keys added
+     */
+    public static function importExample(int $projectId, string $example): array
+    {
+        $pairs = env_parse_pairs($example);
+
+        return self::transaction(function () use ($projectId, $example, $pairs): array {
+            // Planned inside the transaction so keys added meanwhile are not added twice
+            $plan = self::planExampleImport($projectId, $example);
+            $new  = array_keys($plan['new']);
+            if ($new === []) {
+                return [];
+            }
+            $incoming = [];
+            foreach ($new as $key) {
+                $incoming[] = ['key' => $key, 'value' => (string) $pairs[$key]];
+            }
+
+            // Keys the example does not list go under their own heading; appended
+            // bare, they would read as part of the example's last section
+            $template = $example;
+            if ($plan['not_in_example'] !== []) {
+                $template = rtrim($example) . "\n\n" . self::EXAMPLE_EXTRA_HEADING . "\n"
+                          . implode("=\n", $plan['not_in_example']) . "=\n";
+            }
+            // No own template is passed, so merge() adopts this one as the layout
+            return self::merge($projectId, $incoming, null, $template, false)['added'];
+        });
+    }
 
     /**
      * Merges incoming variables into a project, atomically. Never deletes.

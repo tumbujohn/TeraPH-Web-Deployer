@@ -23,6 +23,8 @@ $errors = [];
 $pendingRemoval = null;
 // Set when pulling from live would replace stored values and needs confirming
 $pendingPull = null;
+// Set when an .env.example import has new keys to preview before adding them
+$pendingImport = null;
 
 // =============================================================================
 // POST handlers
@@ -46,28 +48,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $project) {
         exit;
     }
 
-    // ---- Save template / import .env.example --------------------------------
-    // Both paths share one flow. Parses keys AND values from the text; non-empty
-    // values are stored, so pasting a full .env captures everything at once.
-    // Keys the new text drops are not deleted silently: if any would go, nothing
-    // is written and the page asks whether to remove them or keep them.
-    if ($postAction === 'save_template' || $postAction === 'import_example') {
-        $isImport = $postAction === 'import_example';
-        $template = null;
+    // ---- Import .env.example (additive) --------------------------------------
+    // Adds only the keys the project does not have yet. First pass shows what
+    // would be added; nothing is written until that preview is confirmed. The
+    // confirm carries a fingerprint of the file previewed, so a file that changed
+    // in between is previewed again instead of imported unseen.
+    if ($postAction === 'import_example') {
+        $examplePath = rtrim($project['target_path'], '/\\') . DIRECTORY_SEPARATOR . '.env.example';
+        $example     = is_file($examplePath) && filesize($examplePath) <= 1048576 ? @file_get_contents($examplePath) : false;
 
-        if ($isImport) {
-            $examplePath = rtrim($project['target_path'], '/\\') . DIRECTORY_SEPARATOR . '.env.example';
-            if (!file_exists($examplePath)) {
-                flash('error', '.env.example not found at: ' . $examplePath);
-                header('Location: env_manager.php?project_id=' . $projectId);
-                exit;
-            }
-            $template = (string) file_get_contents($examplePath);
-        } else {
-            $template = (string) ($_POST['env_template'] ?? '');
+        if ($example === false) {
+            flash('error', is_file($examplePath)
+                ? 'Cannot read .env.example (unreadable, or larger than 1 MB): ' . $examplePath
+                : '.env.example not found at: ' . $examplePath);
+            header('Location: env_manager.php?project_id=' . $projectId);
+            exit;
         }
 
-        $decision = $isImport ? '' : (string) ($_POST['removal'] ?? '');
+        $fingerprint = hash('sha256', $example);
+        $confirmed   = isset($_POST['confirm']) && hash_equals($fingerprint, (string) ($_POST['example_hash'] ?? ''));
+
+        if ($confirmed) {
+            $added = EnvVar::importExample($projectId, $example);
+            flash('success', $added
+                ? 'Added ' . count($added) . ' new key(s) from .env.example: ' . implode(', ', $added) . '.'
+                : 'No new keys in .env.example. Nothing changed.');
+            header('Location: env_manager.php?project_id=' . $projectId);
+            exit;
+        }
+
+        $plan = EnvVar::planExampleImport($projectId, $example);
+        if ($plan['new'] === []) {
+            flash('success', 'No new keys in .env.example. Nothing changed.');
+            header('Location: env_manager.php?project_id=' . $projectId);
+            exit;
+        }
+        $pendingImport = $plan + [
+            'hash'    => $fingerprint,
+            'changed' => isset($_POST['confirm']),   // confirm sent, but for a different file
+        ];
+    }
+
+    // ---- Save template -------------------------------------------------------
+    // Parses keys AND values from the text; non-empty values are stored, so
+    // pasting a full .env captures everything at once. Keys the new text drops
+    // are not deleted silently: if any would go, nothing is written and the
+    // page asks whether to remove them or keep them.
+    if ($postAction === 'save_template') {
+        $template = (string) ($_POST['env_template'] ?? '');
+        $decision = (string) ($_POST['removal'] ?? '');
         $existing = EnvVar::allForProject($projectId);
         $removed  = array_values(array_diff(
             array_column($existing, 'key_name'),
@@ -92,9 +121,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $project) {
             }
             $gone = EnvVar::saveTemplate($projectId, $template);
 
-            $count = count(env_parse_pairs($template));
-            $msg   = ($isImport ? 'Imported .env.example — ' . $count . ' key(s) synced.'
-                                : 'Template saved. ' . $count . ' key(s) synced.');
+            $msg = 'Template saved. ' . count(env_parse_pairs($template)) . ' key(s) synced.';
             if (!empty($gone)) {
                 $msg .= ' Removed: ' . implode(', ', $gone) . '.';
             }
@@ -444,6 +471,9 @@ $exampleExists = $project &&
                              border-radius: 8px; padding: 12px 16px; margin-bottom: 20px;
                              font-size: 12px; color: #fbbf24; line-height: 1.6; }
         .warn-banner strong { color: #fde68a; }
+        .import-keys       { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+        .import-keys li    { display: flex; align-items: center; gap: 6px; }
+        .import-note       { margin: 0 0 6px; }
         .badge-bad         { background: rgba(248,113,113,.12); color: #f87171; border: 1px solid rgba(248,113,113,.3);
                              font-size: 10px; padding: 1px 7px; border-radius: 20px; font-weight: 600; white-space: nowrap; }
         .hide-all-btn      { font-size: 11px; color: #666; background: none; border: 1px solid #333;
@@ -613,6 +643,43 @@ $exampleExists = $project &&
         </div>
         <?php endif; ?>
 
+        <?php if ($pendingImport): ?>
+        <?php $newCount = count($pendingImport['new']); ?>
+        <section class="warn-banner" aria-labelledby="import-preview-title">
+            <?php if ($pendingImport['changed']): ?>
+                <p class="import-note">.env.example changed after the preview you confirmed. Review the keys below again.</p>
+            <?php endif; ?>
+            <strong id="import-preview-title">.env.example has <?= $newCount ?> new key(s). Nothing has been added yet.</strong>
+            <ul class="import-keys">
+                <?php foreach ($pendingImport['new'] as $key => $hasDefault): ?>
+                <li>
+                    <code><?= h($key) ?></code>
+                    <?php if ($hasDefault): ?>
+                        <span class="chip chip-ok">default value</span>
+                    <?php else: ?>
+                        <span class="chip chip-warn">empty</span>
+                    <?php endif; ?>
+                </li>
+                <?php endforeach; ?>
+            </ul>
+            <p class="import-note">
+                Your <?= count($pendingImport['unchanged']) + count($pendingImport['not_in_example']) ?> existing key(s) keep their stored values.
+                <?php if (!empty($pendingImport['not_in_example'])): ?>
+                    <?= count($pendingImport['not_in_example']) ?> of them are not in .env.example and stay as they are:
+                    <code><?= h(implode(', ', $pendingImport['not_in_example'])) ?></code>
+                <?php endif; ?>
+            </p>
+            <form method="post" class="btn-row">
+                <?= $csrfField ?>
+                <input type="hidden" name="form_action" value="import_example">
+                <input type="hidden" name="confirm" value="1">
+                <input type="hidden" name="example_hash" value="<?= h($pendingImport['hash']) ?>">
+                <button type="submit" class="btn btn-primary btn-sm">Add <?= $newCount ?> new key(s)</button>
+                <a href="env_manager.php?project_id=<?= (int) $projectId ?>" class="btn btn-ghost btn-sm">Cancel</a>
+            </form>
+        </section>
+        <?php endif; ?>
+
         <?php if ($pendingRemoval): ?>
         <div class="warn-banner" style="border-color:rgba(248,113,113,.4);">
             <strong style="color:#fca5a5;">This template drops <?= count($pendingRemoval['removed']) ?> existing key(s) — nothing has been saved yet.</strong><br>
@@ -691,11 +758,14 @@ $exampleExists = $project &&
                 <form method="post" style="margin-top:8px;">
                     <?= $csrfField ?>
                     <input type="hidden" name="form_action" value="import_example">
-                    <button type="submit" class="btn btn-ghost btn-sm"
-                            title="Read .env.example from target directory and import keys + default values">
+                    <button type="submit" class="btn btn-ghost btn-sm" aria-describedby="import-example-hint">
                         ↓ Import from .env.example
                     </button>
                 </form>
+                <p id="import-example-hint" class="section-hint" style="margin-top:6px;">
+                    Adds keys that are new in the target's <code>.env.example</code>, with its defaults.
+                    You see the list before anything is added. Stored values never change.
+                </p>
                 <?php else: ?>
                 <p style="font-size:11px; color:#555; margin-top:8px;">(No .env.example found in target directory)</p>
                 <?php endif; ?>
