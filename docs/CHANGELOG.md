@@ -6,6 +6,26 @@ tagged releases yet — entries are grouped by date. Format loosely follows
 
 ---
 
+## 2026-12-14 — Additive .env.example import
+
+### Fixed
+
+- **Import from .env.example reset configured values to the example's defaults.** Importing to pick up new keys
+  overwrote every stored value the example had a default for (for example `APP_ENV`, `APP_DEBUG`, `DB_HOST`),
+  and the next deploy wrote them to the live `.env`. The import now only adds keys the project does not have
+  yet; stored values (including deliberately empty ones) and required flags are untouched
+- The import no longer asks whether to delete the project's own keys that the example does not list; they are
+  kept and listed at the end of the template under a `# Not in .env.example` heading
+
+### Added
+
+- Preview before importing `.env.example`: lists the new keys (names only, marked *default value* or *empty*),
+  how many existing keys keep their values, and which keys are not in the example. **Add N new key(s)**
+  confirms; if the file changed after the preview it is shown again instead of imported
+- `.env.example` larger than 1 MB or unreadable is reported instead of read
+
+---
+
 ## 2026-11-14 — .env Manager live tools, safer env handling, upgrade compatibility
 
 ### Upgrade notes

@@ -147,8 +147,14 @@ environment variables from the browser instead of editing files by hand.
 1. **Enable "Managed .env"** for the project — once on, the deployer writes `.env` to the
    target automatically on every deploy.
 2. **Paste a template** — your `.env.example` or a full `.env` — into the Template card and
-   save, or click **Import from .env.example** if one already exists in the target
-   directory. This extracts every key (and any default values found).
+   save. This extracts every key (and any default values found).
+   Or click **Import from .env.example** if one already exists in the target directory.
+   The import only adds keys you don't have yet, using the example's defaults. Your stored
+   values never change and no key is removed, so it is safe to run whenever your app's
+   `.env.example` gains new keys. You first see the list of new keys (marked *default value*
+   or *empty*) and confirm with **Add N new key(s)**. Fill in any key marked *empty*
+   afterwards. The template takes the example's layout; your own keys that the example
+   doesn't list move to the end under `# Not in .env.example`. Their values don't change.
 3. **Fill in values** in the Values table. Each value can be hidden/shown individually, or
    all at once with the top-right toggle. Mark any key **Required** — a deploy will refuse
    to proceed if a required key is left empty.

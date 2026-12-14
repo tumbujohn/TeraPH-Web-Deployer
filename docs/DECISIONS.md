@@ -204,6 +204,38 @@ managed key is marked certain to change). It never blocks a deploy.
 
 ---
 
+## Importing .env.example Only Adds Keys
+
+**Context:** "Import from .env.example" shared the template-save flow, which writes every
+non-empty value in the text over the stored value. The usual reason to import is that the
+app's `.env.example` gained keys. Doing so reset production values to the example's
+defaults (`APP_ENV=local`, `APP_DEBUG=true`, `DB_HOST=127.0.0.1`) with no warning, and every
+import asked whether to delete the project's own keys that the example does not list.
+
+**Decision:** The import is additive. It adds only keys the project lacks, with the
+example's defaults, adopts the example's layout as the template, keeps keys the example
+does not list, and never changes a stored value, including empty ones. A preview lists the
+new keys before anything is written; the confirm is bound to a fingerprint of the file.
+
+**Alternatives considered:** An "overwrite existing values" checkbox like Copy/Bundle
+import. Rejected: example defaults are placeholders, not values anyone wants over real
+ones, and a checkbox puts that reset one click away. Filling empty stored values from the
+example (what `merge()` does). Rejected for the reason in the next entry: an empty value may
+have been cleared on purpose. Keeping the project's own template and appending new keys at
+the end. Rejected: the example is the app's canonical layout, and its comments describe the
+new keys.
+
+**Consequences:** Replacing values or removing keys stays an explicit action (template
+editor, Values table). Keys kept from outside the example go to the end of the template
+under a `# Not in .env.example` heading, so they don't read as part of the example's last
+section. They lose their previous comments and position. Each import rebuilds the template
+from the example, so the heading never stacks; comments added under it are replaced on the
+next import. Carrying old comments over was rejected: placing them again is guesswork once
+the surrounding layout changes. Pasting an example into the template
+editor and saving still behaves as before.
+
+---
+
 ## The Stored Env Template Holds Structure, Not Values
 
 **Context:** Pasting a full `.env` into the template field saved the raw text — secrets included —

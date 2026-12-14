@@ -321,6 +321,14 @@ Per-project managed environment variables ([app/Models/EnvVar.php](../app/Models
   (one per key). `EnvVar::syncKeys()` keeps the two in sync: new keys in the template are
   added, keys removed from the template are deleted, existing values are preserved across
   edits.
+- **`.env.example` import is additive.** It does not go through `saveTemplate()` (which
+  writes the text's values over stored ones). `EnvVar::planExampleImport()` computes the
+  preview without writing; `EnvVar::importExample()` re-plans inside a transaction and hands
+  only the new keys to `EnvVar::merge()` with no own template, so the example's layout is
+  adopted. Stored keys the example lacks are appended as stubs under
+  `EnvVar::EXAMPLE_EXTRA_HEADING` (`# Not in .env.example`). The confirm form carries a
+  SHA-256 of the previewed file instead of the file text, so nothing client-supplied is
+  imported and a changed file is previewed again.
 - **Values are encrypted at rest** with AES-256-GCM (`env_encrypt`/`env_decrypt` in
   `app/helpers.php`), keyed off `SECRET_KEY` (falls back to `APP_PASSWORD_HASH` if unset —
   see SECURITY.md for the risk this creates).
